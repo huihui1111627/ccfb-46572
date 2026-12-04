@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>农资进销存 · 近似查询引擎</title>
+<style>
+  :root { --bg:#0f1419; --panel:#171e26; --line:#26313d; --fg:#dce3ea; --mut:#8aa0b2;
+          --accent:#4ea1ff; --good:#3ecf8e; --warn:#ffb454; --bad:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",monospace; }
+  header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:16px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .meta { color:var(--mut); font-size:12px; }
+  main { padding:20px 24px; display:grid; grid-template-columns: 380px 1fr; gap:20px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  textarea { width:100%; min-height:120px; background:#0c1116; color:var(--fg); border:1px solid var(--line);
+             border-radius:8px; padding:10px; font-family:ui-monospace,monospace; resize:vertical; }
+  label { display:block; margin:10px 0 4px; color:var(--mut); font-size:12px; }
+  input, select { width:100%; background:#0c1116; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; }
+  .row2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  button { margin-top:14px; width:100%; background:var(--accent); color:#08111c; border:0; border-radius:8px;
+           padding:10px; font-weight:700; cursor:pointer; }
+  button.secondary { background:#243140; color:var(--fg); }
+  button:disabled { opacity:.5; cursor:default; }
+  .examples button { width:auto; margin:4px 6px 0 0; padding:5px 9px; font-size:12px; background:#243140; color:var(--fg); font-weight:400; }
+  .stat { display:flex; justify-content:space-between; padding:3px 0; border-bottom:1px dashed var(--line); font-size:13px; }
+  .stat b { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { padding:7px 8px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--mut); font-weight:600; position:sticky; top:0; background:var(--panel); }
+  .small { color:var(--warn); font-weight:700; }
+  .unrel { color:var(--bad); }
+  .bar { position:relative; height:14px; background:#0c1116; border-radius:7px; min-width:120px; }
+  .bar .ci { position:absolute; top:4px; height:6px; background:var(--accent); border-radius:3px; opacity:.85; }
+  .bar .pt { position:absolute; top:2px; width:3px; height:10px; background:var(--good); }
+  .bar .ex { position:absolute; top:1px; width:2px; height:12px; background:var(--warn); }
+  .pill { display:inline-block; padding:1px 7px; border-radius:10px; font-size:11px; }
+  .pill.good { background:rgba(62,207,142,.15); color:var(--good); }
+  .pill.bad { background:rgba(255,107,107,.15); color:var(--bad); }
+  .pill.warn { background:rgba(255,180,84,.15); color:var(--warn); }
+  .rounds { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0; }
+  .chip { border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:12px; }
+  .chip b { color:var(--accent); }
+  .muted { color:var(--mut); }
+  .errbox { background:rgba(255,107,107,.12); border:1px solid var(--bad); border-radius:8px; padding:10px; color:#ffb3b3; }
+  .okbox { background:rgba(62,207,142,.1); border:1px solid var(--good); border-radius:8px; padding:10px; }
+  .ingest { margin-top:14px; border-top:1px solid var(--line); padding-top:12px; }
+  h2 { font-size:14px; margin:18px 0 8px; color:var(--mut); }
+  .scroll { max-height:62vh; overflow:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>农资进销存 · 近似查询引擎</h1>
+  <span class="meta" id="meta">加载中…</span>
+</header>
+<main>
+  <section class="panel">
+    <label>SQL 查询（支持 SUM/COUNT/AVG/RATIO/DIFF、WHERE、GROUP BY、JOIN）</label>
+    <textarea id="sql"></textarea>
+    <div class="examples" id="examples"></div>
+
+    <label>置信水平（区间声称的可信度）</label>
+    <select id="conf">
+      <option value="0.90">90%</option>
+      <option value="0.95" selected>95%</option>
+      <option value="0.99">99%</option>
+    </select>
+
+    <div class="row2">
+      <div><label>可接受相对误差半宽 %（0=不限）</label><input id="rel" type="number" value="5" step="0.5"></div>
+      <div><label>可接受绝对误差半宽（0=不限）</label><input id="abs" type="number" value="0"></div>
+    </div>
+    <label>时间预算毫秒（0=不限，引擎自行决定读多少）</label>
+    <input id="deadline" type="number" value="0" step="50">
+
+    <button id="run">运行近似查询（逐轮收窄）</button>
+    <button id="exact" class="secondary">同时算精确结果对照</button>
+
+    <div class="ingest">
+      <h2 style="margin-top:0">增量摄取（新数据进来后误差保证不变）</h2>
+      <div class="row2">
+        <div><label>模拟新行数</label><input id="ingestN" type="number" value="100000"></div>
+        <div><label>种子</label><input id="ingestSeed" type="number" value="99"></div>
+      </div>
+      <button id="ingest" class="secondary">摄取并更新样本</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div id="status" class="muted">等待查询…</div>
+    <div class="rounds" id="rounds"></div>
+    <div id="summary"></div>
+    <h2>分组结果（每个分组独立误差区间 + 该组读取行数）</h2>
+    <div class="scroll"><table id="tbl"><thead></thead><tbody></tbody></table></div>
+    <div id="notes"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = x => (x === null || x === undefined || Number.isNaN(x)) ? '—'
+  : Math.abs(x) >= 1e8 ? x.toExponential(3)
+  : Math.abs(x) >= 1000 ? Math.round(x).toLocaleString()
+  : (Math.round(x*1000)/1000).toLocaleString();
+const examples = [
+ "SELECT town_id, SUM(amount) AS amt FROM sales GROUP BY town_id",
+ "SELECT SUM(amount) FROM sales",
+ "SELECT town_id, RATIO(SUM(CASE WHEN year=2025 THEN amount ELSE 0 END), SUM(CASE WHEN year=2024 THEN amount ELSE 0 END)) AS yoy FROM sales GROUP BY town_id",
+ "SELECT cat_id, AVG(amount) AS a FROM sales WHERE month>=3 AND month<=5 GROUP BY cat_id",
+ "SELECT p.cat_id, SUM(s.qty) AS q FROM sales s JOIN products p ON s.prod_id=p.prod_id GROUP BY p.cat_id",
+ "SELECT MIN(amount) FROM sales"
+];
+$('sql').value = examples[0];
+examples.forEach(q => {
+  const b = document.createElement('button'); b.textContent = q.length>34 ? q.slice(0,33)+'…' : q;
+  b.title = q; b.onclick = () => $('sql').value = q; $('examples').appendChild(b);
+});
+
+async function loadInfo(){
+  const i = await (await fetch('/api/info')).json();
+  $('meta').textContent = `sales ${i.sales_rows.toLocaleString()} 行 · 样本 ${i.sales_sample.toLocaleString()} (${i.sales_sample_pct.toFixed(2)}%) · ${i.num_towns} 乡镇（其中 ${i.small_towns} 个刻意小分组）· ${i.num_years} 年`;
+}
+loadInfo();
+
+let exactMap = null;
+async function runExact(){
+  const body = { sql: $('sql').value };
+  const r = await fetch('/api/exact', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  return r.json();
+}
+
+function requestBody(){
+  return { sql: $('sql').value, confidence: parseFloat($('conf').value),
+    max_rel_err_pct: parseFloat($('rel').value) || 0,
+    max_abs_err: parseFloat($('abs').value) || 0,
+    deadline_ms: parseInt($('deadline').value) || 0 };
+}
+
+$('exact').onclick = async () => {
+  $('status').textContent = '精确全表扫描中…';
+  const ex = await runExact();
+  if(!ex.ok){ $('status').innerHTML = '<span class="unrel">精确查询失败: '+ex.error+'</span>'; exactMap=null; return; }
+  exactMap = ex.groups;
+  $('status').textContent = `精确完成: 读 ${ex.rows_read.toLocaleString()} 行, 耗时 ${ex.elapsed_ms} ms`;
+  if(latestRound) render(latestRound);
+};
+
+let latestRound = null, allRounds = [];
+$('run').onclick = async () => {
+  exactMap = null; latestRound = null; allRounds = [];
+  $('tbl').querySelector('thead').innerHTML=''; $('tbl').querySelector('tbody').innerHTML='';
+  $('notes').innerHTML=''; $('summary').innerHTML=''; $('rounds').innerHTML='';
+  $('run').disabled = true;
+  $('status').textContent = '连接渐进式查询流…';
+  const es = new EventSource('/api/query/stream');
+  // EventSource is GET-only; post the query via a one-shot setup: use fetch streaming instead.
+  es.close();
+  await streamFetch();
+  $('run').disabled = false;
+};
+
+async function streamFetch(){
+  const resp = await fetch('/api/query/stream', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(requestBody())});
+  if(!resp.ok){ $('status').textContent = '请求失败 '+resp.status; return; }
+  const reader = resp.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  while(true){
+    const {value, done} = await reader.read();
+    if(done) break;
+    buf += dec.decode(value, {stream:true});
+    let idx;
+    while((idx = buf.indexOf('\n\n')) >= 0){
+      const chunk = buf.slice(0, idx); buf = buf.slice(idx+2);
+      const ev = {}, lines = chunk.split('\n');
+      let name = 'message';
+      for(const ln of lines){
+        if(ln.startsWith('event:')) name = ln.slice(6).trim();
+        else if(ln.startsWith('data:')) ev.data = ln.slice(5).trim();
+      }
+      handleEvent(name, JSON.parse(ev.data));
+    }
+  }
+}
+
+function handleEvent(name, data){
+  if(name === 'round'){
+    allRounds.push(data); latestRound = data; render(data);
+  } else if(name === 'done'){
+    if(data.ok === false){
+      $('status').innerHTML = data.unsupported
+        ? '<div class="errbox">引擎明确拒绝：'+data.error+'<br>这类极值无法靠少量数据可靠估计（需求5）。</div>'
+        : '<div class="errbox">'+data.error+'</div>';
+      $('rounds').innerHTML=''; $('tbl').querySelector('tbody').innerHTML='';
+      return;
+    }
+    const joinNote = data.join_note ? '<div class="errbox" style="background:rgba(78,161,255,.1);border-color:var(--accent);color:#b8d8ff;margin-top:8px">连接语义：'+data.join_note+'</div>' : '';
+    $('status').innerHTML = '<span class="okbox">完成，共 '+data.rounds.length+' 轮，置信水平 '+(data.confidence*100)+'%</span>' + joinNote;
+  } else if(name === 'error'){
+    $('status').innerHTML = '<div class="errbox">'+data.error+'</div>';
+  }
+}
+
+function renderChips(r){
+  $('rounds').innerHTML = allRounds.map(x => {
+    const stop = x.stopped ? ' · 停止:'+x.stop_reason : '';
+    return '<div class="chip">第 <b>'+x.round+'</b> 轮<br>读 <b>'+x.rows_read.toLocaleString()+'</b> 行 ('+x.read_frac_pct.toFixed(3)+'%)<br>'+x.elapsed_ms+' ms'+stop+'</div>';
+  }).join('');
+}
+
+function render(r){
+  renderChips(r);
+  const groups = r.groups || [];
+  if(groups.length === 0){ $('tbl').querySelector('tbody').innerHTML='<tr><td class="muted">无匹配分组</td></tr>'; return; }
+  const measureNames = groups[0].measures.map(m => m.name + ' ('+m.kind+')');
+  const head = ['分组','该组读取行','分组规模估计', ...measureNames.flatMap(n => [n+' 区间', '相对半宽%', '可信'])];
+  $('tbl').querySelector('thead').innerHTML = '<tr>'+head.map(h=>'<th>'+h+'</th>').join('')+'</tr>';
+
+  // global min/max for bar scaling across groups & measures
+  let lo=Infinity, hi=-Infinity;
+  groups.forEach(g => g.measures.forEach(m => { if(!Number.isNaN(m.low)){ lo=Math.min(lo,m.low); hi=Math.max(hi,m.high);} }));
+  const span = Math.max(hi-lo, 1e-9);
+
+  const rows = groups.map(g => {
+    const label = g.key_vals.length ? g.key_vals.join(' | ') : '全表';
+    const small = g.small_group ? '<span class="small"> 小分组</span>' : '';
+    let tds = '<td>'+label+small+'</td><td>'+g.rows_read.toLocaleString()+'</td><td>'+g.pop_est.toLocaleString()+'</td>';
+    g.measures.forEach(m => {
+      const exact = exactMap ? exactMap[groupKey(g.key_vals)] : null;
+      const exactM = exact ? exact.find(x => x.name === m.name) : null;
+      let cell;
+      if(Number.isNaN(m.low)){
+        cell = '<td class="unrel">'+fmt(m.value)+'<br><span class="pill bad">区间不可靠</span> '+(m.note||'')+'</td><td>—</td><td><span class="pill bad">否</span></td>';
+      } else {
+        const lPct = 100*(m.low-lo)/span, wPct = Math.max(1.5, 100*(m.high-m.low)/span);
+        const pPct = 100*(m.value-lo)/span;
+        const exMark = exactM ? '<div class="ex" style="left:'+(100*(exactM.value-lo)/span)+'%"></div>' : '';
+        const inCI = exactM ? (exactM.value>=m.low && exactM.value<=m.high) : null;
+        const pill = inCI === null ? '' : (inCI ? '<span class="pill good">精确值在区间内</span>' : '<span class="pill bad">精确值落在区间外</span>');
+        cell = '<td><div class="bar"><div class="ci" style="left:'+lPct+'%;width:'+wPct+'%"></div><div class="pt" style="left:'+pPct+'%"></div>'+exMark+'</div>'
+             + '<div class="muted">['+fmt(m.low)+', '+fmt(m.high)+'] 点估计 '+fmt(m.value)+'</div>'
+             + (exactM ? '<div class="muted">精确 '+fmt(exactM.value)+' '+pill+'</div>' : '')
+             + (m.note ? '<div class="unrel">'+m.note+'</div>' : '') + '</td>'
+             + '<td>'+(m.rel_width_pct===Infinity?'∞':fmt(m.rel_width_pct))+'</td>'
+             + '<td>'+(m.reliable?'<span class="pill good">是</span>':'<span class="pill warn">弱</span>')+'</td>';
+      }
+      tds += cell;
+    });
+    return '<tr>'+tds+'</tr>';
+  }).join('');
+  $('tbl').querySelector('tbody').innerHTML = rows;
+
+  const totalRead = r.rows_read;
+  $('summary').innerHTML =
+    '<div class="stat"><span>本轮累计读取</span><b>'+totalRead.toLocaleString()+' 行（占全表 '+r.read_frac_pct.toFixed(4)+'%）</b></div>'
+    +'<div class="stat"><span>分组数</span><b>'+groups.length+'</b></div>'
+    + (r.join_misses ? '<div class="stat"><span>连接未命中行数</span><b>'+r.join_misses.toLocaleString()+'</b></div>' : '');
+}
+function groupKey(vals){ return vals.length ? vals.join('|') : '_all'; }
+
+$('ingest').onclick = async () => {
+  const body = { rows: parseInt($('ingestN').value)||100000, seed: parseInt($('ingestSeed').value)||99 };
+  $('ingest').disabled = true;
+  const r = await fetch('/api/ingest', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  const j = await r.json();
+  $('ingest').disabled = false;
+  if(j.ok){ $('notes').innerHTML = '<div class="okbox">已摄取 '+j.added.toLocaleString()+' 行；蓄水池按超几何合并更新，当前 sales '+j.sales_rows.toLocaleString()+' 行，样本 '+j.sales_sample.toLocaleString()+' 行，误差保证不变。</div>'; loadInfo(); }
+};
+</script>
+</body>
+</html>
